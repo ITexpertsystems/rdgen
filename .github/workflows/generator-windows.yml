@@ -155,15 +155,19 @@ jobs:
           grep '^version = ' ./Cargo.toml
 
       - name: Apply allow_custom_update patch
-        continue-on-error: true
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          set -eo pipefail
+          B=https://raw.githubusercontent.com/bryangerlach/rdgen/41780733740eb87ba450e85ce5bcbb63a40ae458/.github/patches
+          curl -fsSL -o allow_custom_update.py $B/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
-            --ed25519-public-key "${{ env.update_public_key }}"
+            --ed25519-public-key "${{ env.update_public_key }}" | tee aggiornamenti.log
+          if grep -qE 'WARN|ERROR' aggiornamenti.log; then echo "patch aggiornamenti incompleta"; exit 1; fi
+          curl -fsSL -o conserva_config.py "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/patches/conserva_config.py"
+          python3 conserva_config.py
 
       - name: Restore bridge files
         uses: actions/download-artifact@master
@@ -320,10 +324,15 @@ jobs:
           retry_wait_seconds: 15
           shell: pwsh
           command: |
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py -OutFile allowCustom.py
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/41780733740eb87ba450e85ce5bcbb63a40ae458/.github/patches/allowCustom.py -OutFile allowCustom.py
             python allowCustom.py
+            if ($LASTEXITCODE -ne 0) { throw "allowCustom non applicata" }
+            # la password fissa vale anche se sul PC ce n'era gia' una salvata
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/41780733740eb87ba450e85ce5bcbb63a40ae458/.github/patches/forcePresetPassword.py -OutFile forcePresetPassword.py
+            python forcePresetPassword.py
+            if ($LASTEXITCODE -ne 0) { throw "forcePresetPassword non applicata" }
             # Remove Setup Server Tip
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff -OutFile removeSetupServerTip.diff
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/41780733740eb87ba450e85ce5bcbb63a40ae458/.github/patches/removeSetupServerTip.diff -OutFile removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
 
       - name: Patch remote printer port to spool file
@@ -379,6 +388,13 @@ jobs:
         uses: KyleMayes/install-llvm-action@v1
         with:
           version: ${{ env.LLVM_VERSION }}
+
+      # Le macchine GitHub non hanno piu' unzip, che serve a flutter-action
+      - name: Install unzip
+        shell: pwsh
+        run: |
+          choco install unzip -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install unzip" }
 
       - name: Install flutter
         uses: subosito/flutter-action@v2.12.0 #https://github.com/subosito/flutter-action/issues/277
@@ -521,7 +537,7 @@ jobs:
           shell: pwsh
           continue_on_error: true
           command: |
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.diff -OutFile xoffline.diff
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/41780733740eb87ba450e85ce5bcbb63a40ae458/.github/patches/xoffline.diff -OutFile xoffline.diff
             git apply xoffline.diff
 
       - name: removeNewVersionNotif
@@ -713,7 +729,7 @@ jobs:
         if: env.UPLOAD_ARTIFACT == 'true'
         run: |
           pushd ./res/msi
-          python preprocess.py --app-name "${{ env.appname }}" --arp -d ../../rustdesk
+          python preprocess.py --app-name "${{ env.appname }}" --arp -v "${{ inputs.version }}" -d ../../rustdesk
           nuget restore msi.sln
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
           cp ./Package/bin/x64/Release/en-us/Package.msi ../../SignOutput/rustdesk-latest.msi
